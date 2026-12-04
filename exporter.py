@@ -92,8 +92,17 @@ def preserve_visibility(objects):
 
     def bake(scene_data, ref_id, first, last, start_zero, objects=None, force_keep=False):
         result = original(scene_data, ref_id, first, last, start_zero, objects, force_keep)
-        if result is None:
-            return result
+        return add_fbx_visibility(fbx, result, scene_data, visibility, first, last, start_zero)
+
+    fbx.fbx_animations_do = bake
+    try:
+        yield
+    finally:
+        fbx.fbx_animations_do = original
+
+
+def add_fbx_visibility(fbx, result, scene_data, visibility, first, last, start_zero):
+    if result is not None and visibility:
         stack, animations, _, _, _, _ = result
         rate = scene_data.scene.render.fps / scene_data.scene.render.fps_base
         for obj in scene_data.objects:
@@ -110,13 +119,53 @@ def preserve_visibility(objects):
             node_key = f"{obj.key}|{stack}|Visibility"
             curves = {"d|Visibility": (node_key + "|value", float(values[0]), (keys, values), True)}
             animations.setdefault(obj.key, ("visibility", {}))[1]["Visibility"] = (node_key, curves, "Visibility")
-        return result
+    return result
 
-    fbx.fbx_animations_do = bake
+
+@contextmanager
+def export_take(take, rig, objects):
+    """Bake one named take, including actions on shape keys and the visibility curves."""
+    from io_scene_fbx import export_fbx_bin as fbx
+
+    original = fbx.fbx_animations
+    keys = [obj.data.shape_keys for obj in objects if obj.type == "MESH" and obj.data.shape_keys]
+    owners = ([rig] if rig else []) + keys
+
+    def clear_actions():
+        for owner in owners:
+            if owner.animation_data:
+                owner.animation_data.action = None
+        if rig:
+            for bone in rig.pose.bones:
+                bone.matrix_basis.identity()
+        for key in keys:
+            for shape in list(key.key_blocks)[1:]:
+                shape.value = 0.0
+
+    def bake_take(scene_data):
+        for owner, action, slot in take.bindings:
+            anim = owner.animation_data_create()
+            anim.action = action
+            anim.action_slot = slot
+        scene_data.scene.frame_set(0)
+        try:
+            result = fbx.fbx_animations_do(scene_data, take.bindings[0][1], 0, take.end, True, force_keep=True)
+            result = add_fbx_visibility(fbx, result, scene_data, take.visibility, 0, take.end, True)
+            if result is None:
+                raise ValueError(f"Animation {take.name} produced no FBX channels")
+            stack, channels, layer, _, first, last = result
+            animated = {(element, prop) for element, (_, curves) in channels.items() for prop in curves}
+            return [(stack, channels, layer, take.name.encode(), first, last)], animated, 0, take.end
+        finally:
+            clear_actions()
+            scene_data.scene.frame_set(0)
+
+    clear_actions()
+    fbx.fbx_animations = bake_take
     try:
         yield
     finally:
-        fbx.fbx_animations_do = original
+        fbx.fbx_animations = original
 
 
 def export_fbx(context, destination, objects, collection=None, include_animation=True, embed_textures=True):

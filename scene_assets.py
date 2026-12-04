@@ -3,6 +3,7 @@
 
 from bisect import bisect_right
 from collections import defaultdict
+from pathlib import Path
 import json
 import math
 import struct
@@ -13,6 +14,24 @@ from bpy_extras import anim_utils
 from mathutils import Matrix, Quaternion, Vector
 
 IDENTITY = Matrix.Identity(4)
+TEMP_DATA = ("objects", "collections", "armatures", "meshes", "shape_keys", "actions", "materials", "images")
+
+
+def absolute_path(value):
+    return Path(bpy.path.abspath(value)).expanduser().resolve()
+
+
+def snapshot():
+    return {name: {block.as_pointer() for block in getattr(bpy.data, name)} for name in TEMP_DATA}
+
+
+def discard_new_data(before):
+    for name in TEMP_DATA:
+        blocks = getattr(bpy.data, name)
+        unused = [block for block in blocks if block.as_pointer() not in before[name]
+                  and (name in {"objects", "collections"} or not block.users)]
+        if unused:
+            bpy.data.batch_remove(ids=unused)
 
 
 def matrix(raw):
@@ -74,7 +93,7 @@ def sample(track,tick,is_rotation=False):
         return values[left].slerp(values[left+1],mix)
     return values[left].lerp(values[left+1],mix)
 
-def mesh_object(collection,node,rig,mats,transform,elu_nodes):
+def mesh_object(collection,node,rig,mats,transform,elu_nodes,warnings):
     mesh=bpy.data.meshes.new(node.NodeName)
     obj=bpy.data.objects.new(node.NodeName,mesh)
     collection.objects.link(obj)
@@ -98,6 +117,7 @@ def mesh_object(collection,node,rig,mats,transform,elu_nodes):
     normals=[]
     normal_data=node.NormalsTable
     normal_matrix=transform.to_3x3().inverted_safe().transposed()
+    invalid_uvs = 0
     for poly,(raw,_) in zip(mesh.polygons,filtered):
         poly.use_smooth=True
         if 0<=raw.MaterialID<len(mats):
@@ -105,15 +125,25 @@ def mesh_object(collection,node,rig,mats,transform,elu_nodes):
         for corner,raw_corner in zip(poly.loop_indices,raw.FaceSubDatas):
             if uv is not None and 0<=raw_corner.uv<len(coords):
                 p=coords[raw_corner.uv]
-                uv.uv[corner].vector=(p.X,1-p.Y)
+                if math.isfinite(p.X) and math.isfinite(p.Y):
+                    uv.uv[corner].vector=(p.X,1-p.Y)
+                else:
+                    uv.uv[corner].vector=(0.0,0.0)
+                    invalid_uvs += 1
             if uv2 is not None and 0<=raw_corner.uv2<len(uv2_data):
                 p=uv2_data[raw_corner.uv2]
-                uv2.uv[corner].vector=(p.X,1-p.Y)
+                if math.isfinite(p.X) and math.isfinite(p.Y):
+                    uv2.uv[corner].vector=(p.X,1-p.Y)
+                else:
+                    uv2.uv[corner].vector=(0.0,0.0)
+                    invalid_uvs += 1
             if normal_data:
                 normal=normal_matrix @ vector(normal_data[raw_corner.n]) if 0<=raw_corner.n<len(normal_data) else Vector()
                 normals.append(tuple(normal.normalized()))
     if normals and len(normals)==len(mesh.loops):
         mesh.normals_split_custom_set(normals)
+    if invalid_uvs:
+        warnings.append(f"{node.NodeName}: {invalid_uvs} invalid UV coordinates set to (0, 0)")
     if rig is not None:
         groups={}
         for vertex in mesh.vertices:
@@ -255,8 +285,7 @@ def add_rig(context, collection, name, ordered, parents, world):
     return rig
 
 
-def build_asset(context, name, model, raw_nodes, clip, loader):
-    """Create an independent collection for one model and animation pair."""
+def build_geometry(context, name, model, raw_nodes, skeletal_nodes, use_rig, loader):
     collection = bpy.data.collections.new(name)
     context.scene.collection.children.link(collection)
     collection["raiderz_asset"] = True
@@ -264,19 +293,15 @@ def build_asset(context, name, model, raw_nodes, clip, loader):
     if model:
         collection["raiderz_elu"] = str(model)
 
-    clips = clip.nodes if clip else {}
-    vertex_animation = clip is not None and clip.kind == 1
     warnings = []
     parents = {node.NodeName: node.NodeParentName or None for node in raw_nodes}
     rest = {node.NodeName: matrix(node.LocalMatrix) for node in raw_nodes}
-    model_names = set(rest)
-    if clip and not vertex_animation:
-        if model and not model_names.intersection(clips):
-            raise ValueError(f"{model.name}: no common node names with animation {name}")
-        for node_name, channel in clips.items():
-            if node_name not in rest:
-                parents[node_name] = channel.ParentName or None
-                rest[node_name] = Matrix.LocRotScale(*base_trs(channel))
+    if "" in skeletal_nodes and "" not in rest:
+        warnings.append("Ignored an unnamed ANI skeleton node")
+    for node_name, channel in skeletal_nodes.items():
+        if node_name and node_name not in rest:
+            parents[node_name] = channel.ParentName or None
+            rest[node_name] = Matrix.LocRotScale(*base_trs(channel))
     external = {parent for parent in parents.values() if parent and parent not in parents}
     if external:
         warnings.append("Missing ELU/ANI parent nodes: " + ", ".join(sorted(external)))
@@ -288,16 +313,43 @@ def build_asset(context, name, model, raw_nodes, clip, loader):
         world[node_name] = world[parent] @ rest[node_name] if parent else rest[node_name]
 
     rig = None
-    if ordered and not vertex_animation:
+    if ordered and use_rig:
         rig = add_rig(context, collection, name, ordered, parents, world)
     materials = loader.load(model, warnings) if model else []
     objects = {}
     for node in raw_nodes:
         if node.PointsCount <= 0 or not node.PolygonTable:
             continue
-        obj = mesh_object(collection, node, rig, materials, world[node.NodeName], raw_nodes)
+        obj = mesh_object(collection, node, rig, materials, world[node.NodeName], raw_nodes, warnings)
         if obj:
             objects[node.NodeName] = obj
+    return collection, rig, objects, ordered, parents, world, warnings
+
+
+def visibility_tracks(raw_nodes, clips, rig, objects, prefer_bones=False):
+    baseline = {node.NodeName: float(node.BaseVisibility) for node in raw_nodes}
+    for node_name in baseline.keys() | clips.keys():
+        channel = clips.get(node_name)
+        track = [(key.Frame, key.Vis) for key in channel.VisKeyTrack.Data] if channel else []
+        start = baseline.get(node_name, 1.0)
+        if not track and start == 1.0:
+            continue
+        bone = rig.pose.bones.get(node_name) if rig else None
+        target = (bone or objects.get(node_name)) if prefer_bones else (objects.get(node_name) or bone)
+        if target:
+            yield target, {"base": start, "keys": track}
+
+
+def build_asset(context, name, model, raw_nodes, clip, loader):
+    """Create an independent collection for one model and animation pair."""
+    clips = clip.nodes if clip else {}
+    vertex_animation = clip is not None and clip.kind == 1
+    skeletal_nodes = clips if not vertex_animation else {}
+    if model and skeletal_nodes and not any(node.NodeName in skeletal_nodes for node in raw_nodes):
+        raise ValueError(f"{model.name}: no common node names with animation {name}")
+    collection, rig, objects, ordered, parents, world, warnings = build_geometry(
+        context, name, model, raw_nodes, skeletal_nodes, not vertex_animation, loader,
+    )
 
     if clip:
         frames = list(range(clip.end + 1))
@@ -322,18 +374,8 @@ def build_asset(context, name, model, raw_nodes, clip, loader):
         else:
             skeletal_bake(rig, name, clips, ordered, parents, world, frames)
 
-    baseline = {node.NodeName: float(node.BaseVisibility) for node in raw_nodes}
-    for node_name in baseline.keys() | clips.keys():
-        channel = clips.get(node_name)
-        track = [(key.Frame, key.Vis) for key in channel.VisKeyTrack.Data] if channel else []
-        start = baseline.get(node_name, 1.0)
-        if not track and start == 1.0:
-            continue
-        target = objects.get(node_name)
-        if target is None and rig and node_name in rig.pose.bones:
-            target = rig.pose.bones[node_name]
-        if target:
-            target["raiderz_visibility"] = json.dumps({"base": start, "keys": track}, separators=(",", ":"))
+    for target, data in visibility_tracks(raw_nodes, clips, rig, objects):
+        target["raiderz_visibility"] = json.dumps(data, separators=(",", ":"))
     if not collection.objects:
         raise ValueError("The selected file did not produce Blender objects")
     collection["raiderz_animated"] = bool(clip)

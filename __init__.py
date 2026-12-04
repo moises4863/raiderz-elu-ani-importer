@@ -7,30 +7,13 @@ import bpy
 from bpy.props import BoolProperty, CollectionProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 
+from .batch import RAIDERZ_OT_batch
 from .exporter import export_fbx, find_asset, preserve_context, related_selection
 from .formats import read_clip, read_model, resolve_jobs
 from .materials import MaterialLoader
-from .scene_assets import build_asset
+from .scene_assets import absolute_path, build_asset, discard_new_data, snapshot
 
 LOG = logging.getLogger(__name__)
-
-
-def absolute_path(value):
-    return Path(bpy.path.abspath(value)).expanduser().resolve()
-
-
-def snapshot():
-    names = ("collections", "objects", "armatures", "meshes", "actions", "materials", "images")
-    return {name: {block.as_pointer() for block in getattr(bpy.data, name)} for name in names}
-
-
-def discard_new_data(before):
-    for name in ("objects", "collections", "armatures", "meshes", "actions", "materials", "images"):
-        blocks = getattr(bpy.data, name)
-        for block in tuple(blocks):
-            if block.as_pointer() not in before[name] and (name in {"objects", "collections"} or not block.users):
-                blocks.remove(block, do_unlink=True)
-
 
 
 class RaiderZFileBrowser(ImportHelper):
@@ -149,10 +132,12 @@ class RaiderZFileBrowser(ImportHelper):
                             written += 1
                         warnings.extend(notes)
                         if out and not self.keep_scene:
+                            loader.images.clear()
                             discard_new_data(before)
                         else:
                             retained.append((collection, rig))
                     except Exception as error:
+                        loader.images.clear()
                         discard_new_data(before)
                         LOG.exception("RaiderZ import failed for %s", job.name)
                         failures.append(f"{job.name}: {error}")
@@ -268,9 +253,10 @@ def menu_export(menu, context):
     convert = menu.layout.operator(RAIDERZ_OT_convert.bl_idname, text="Convert RaiderZ Files to FBX (.elu, .ani)")
     convert.export_now = True
     convert.keep_scene = False
+    menu.layout.operator(RAIDERZ_OT_batch.bl_idname, text="Batch Convert RaiderZ Folder to FBX")
 
 
-CLASSES = (RAIDERZ_OT_import, RAIDERZ_OT_convert, RAIDERZ_OT_export)
+CLASSES = (RAIDERZ_OT_import, RAIDERZ_OT_convert, RAIDERZ_OT_export, RAIDERZ_OT_batch)
 
 
 def register():
@@ -281,6 +267,7 @@ def register():
 
 
 def unregister():
+    RAIDERZ_OT_batch.stop_active()
     bpy.types.TOPBAR_MT_file_export.remove(menu_export)
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
     for cls in reversed(CLASSES):

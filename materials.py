@@ -85,8 +85,22 @@ class MaterialLoader:
         xml = sibling(model.with_suffix(model.suffix + ".xml"))
         if not xml:
             return []
+        try:
+            root = ElementTree.parse(xml)
+        except ElementTree.ParseError as error:
+            data = xml.read_bytes()
+            repaired = data.replace(b'"unreducible=', b'" unreducible=')
+            if data == repaired:
+                warnings.append(f"Material XML could not be read: {xml.name}: {error}")
+                return []
+            try:
+                root = ElementTree.fromstring(repaired)
+            except ElementTree.ParseError as repair_error:
+                warnings.append(f"Material XML could not be read: {xml.name}: {repair_error}")
+                return []
+            warnings.append(f"Repaired missing whitespace in material XML: {xml.name}")
         materials = []
-        for element in ElementTree.parse(xml).findall("./MATERIALLIST/MATERIAL"):
+        for element in root.findall("./MATERIALLIST/MATERIAL"):
             material = bpy.data.materials.new(element.get("name", "RaiderZ"))
             if material.node_tree is None:
                 material.use_nodes = True
