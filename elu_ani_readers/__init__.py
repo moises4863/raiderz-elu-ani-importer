@@ -1,1 +1,1 @@
-"""RaiderZ ELU and ANI readers."""
+"""Binary format readers adapted from rahulshekhawat/blender-elu-ani-importer."""
