@@ -6,6 +6,13 @@ A Blender extension that imports RaiderZ ELU models and ANI animations and conve
 
 **Compatibility.** The manifest specifies Blender 5.2 as the minimum version. Batch conversion was tested in Blender 5.2.4 and 5.3.0.
 
+## Release history / Historial de versiones
+
+- [v1.1.0 — Latest / Actual](https://github.com/moises4863/raiderz-elu-ani-importer/releases/tag/v1.1.0) — Batch conversion and separate FBX animation files / Conversión por lotes y animaciones FBX separadas.
+- [v1.0.0 — Original release / Versión original](https://github.com/moises4863/raiderz-elu-ani-importer/releases/tag/V1.0.0) — Original ELU/ANI import and FBX export / Importación ELU/ANI y exportación FBX originales.
+
+
+
 ## Credits and license
 
 Thanks to [Rahul Shekhawat](https://github.com/rahulshekhawat), author of [blender-elu-ani-importer](https://github.com/rahulshekhawat/blender-elu-ani-importer). The ELU and ANI readers in the `elu_ani_readers` directory were adapted from his project.
