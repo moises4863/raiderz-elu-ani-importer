@@ -1,15 +1,15 @@
 schema_version = "1.0.0"
 id = "raiderz_elu_ani"
-version = "1.0.0"
+version = "1.1.0"
 name = "RaiderZ ELU and ANI"
 tagline = "Import RaiderZ models and animations and convert to FBX"
-maintainer = "RaiderZ ELU/ANI fork"
+maintainer = "Otakku"
 type = "add-on"
 blender_version_min = "5.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
 tags = ["Import-Export"]
 
 [permissions]
-files = "Read ELU, ANI and textures, and write selected FBX files"
+files = "Read game assets and write FBX files and conversion logs"
 
 

@@ -5,8 +5,8 @@ from pathlib import Path
 from xml.etree import ElementTree
 import struct
 
-from .vendor import aniparser, eluparser, globalvars, raidflags
-from .vendor.datatypes import FAniNode, FEluNode
+from .elu_ani_readers import aniparser, eluparser, globalvars, raidflags
+from .elu_ani_readers.datatypes import FAniNode, FEluNode
 
 ELU_LOADERS = {
     0x500B: eluparser.FEluNodeLoaderImpl_v12,
@@ -118,7 +118,7 @@ def sibling(path):
     return None
 
 
-def listed_animations(model, asset_root):
+def listed_animations(model, asset_root, find_shared=None):
     manifest = sibling(model.with_suffix(model.suffix + ".animation.xml"))
     if not manifest:
         return [], []
@@ -129,10 +129,16 @@ def listed_animations(model, asset_root):
         if not name:
             continue
         relative = Path(name.replace("\\", "/"))
-        candidates = [model.parent / relative, model.parent / relative.name]
+        candidates = [
+            model.parent / relative,
+            model.parent / relative.name,
+            model.parent / "ani" / relative.name,
+        ]
         if asset_root:
             candidates.append(asset_root / relative)
         path = next((p for candidate in candidates if (p := sibling(candidate))), None)
+        if path is None and find_shared is not None:
+            path = find_shared(model, relative.name)
         if path:
             paths.append(path.resolve())
         else:
